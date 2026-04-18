@@ -6,9 +6,6 @@ export interface IUser extends Document {
   email: string;
   password?: string;
   targetExam: string;
-  isVerified: boolean;
-  otp?: string;
-  otpExpiry?: Date;
   isPasswordCorrect(password: string): Promise<boolean>;
 }
 
@@ -36,30 +33,11 @@ const userSchema = new Schema<IUser>(
       required: [true, 'Target exam is required'],
       trim: true,
     },
-    isVerified: {
-      type: Boolean,
-      default: false,
-    },
-    otp: {
-      type: String,
-      select: false,
-    },
-    otpExpiry: {
-      type: Date,
-      select: false,
-    },
   },
   {
     timestamps: true,
   }
 );
-
-userSchema.pre('save', async function () {
-  if (!this.isModified('password')) return;
-  if (this.password) {
-    this.password = await bcrypt.hash(this.password, 10);
-  }
-});
 
 userSchema.methods.isPasswordCorrect = async function (password: string): Promise<boolean> {
   if (!this.password) return false;

@@ -7,15 +7,32 @@ const transporter = nodemailer.createTransport(config.email.smtp);
 // Verify transporter connection
 transporter.verify((error) => {
   if (error) {
-    logger.error('Email transporter error:', error);
+    if (config.email.smtp.auth.user === 'your_smtp_user') {
+      logger.warn('Email SMTP credentials not configured yet. Emails will be logged to console in development.');
+    } else {
+      logger.error('Email transporter error:', error.message);
+    }
   } else {
     logger.info('Email server is ready to send messages');
   }
 });
 
-export const sendEmail = async (to: string, subject: string, html: string) => {
-  const msg = { from: config.email.from, to, subject, html };
-  await transporter.sendMail(msg);
+export const sendEmail = async (to: string, subject: string, html: string, text?: string) => {
+  try {
+    const msg = { from: config.email.from, to, subject, html, text };
+    await transporter.sendMail(msg);
+  } catch (error) {
+    // Fallback for development: log the "email" to console if SMTP fails
+    if (config.env === 'development') {
+      logger.info('--- DEV EMAIL PREVIEW ---');
+      logger.info(`To: ${to}`);
+      logger.info(`Subject: ${subject}`);
+      logger.info(`Content: ${text || 'Check HTML content'}`);
+      logger.info('--------------------------');
+    } else {
+      throw error;
+    }
+  }
 };
 
 export const sendVerificationEmail = async (to: string, otp: string) => {
@@ -37,5 +54,5 @@ export const sendVerificationEmail = async (to: string, otp: string) => {
       </p>
     </div>
   `;
-  await sendEmail(to, subject, html);
+  await sendEmail(to, subject, html, `Your verification code is: ${otp}`);
 };

@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
-import { User, IUser } from '../models/User.js';
+import bcrypt from 'bcryptjs';
+import { User } from '../models/User.js';
+import { PendingUser } from '../models/PendingUser.js';
 import { config } from '../config/index.js';
 import ApiError from '../utils/ApiError.js';
 import * as emailService from './email.service.js';
@@ -19,62 +21,78 @@ const generateOTP = (): string => {
   return Math.floor(100000 + Math.random() * 900000).toString();
 };
 
+const validateEmailDomain = (email: string) => {
+  const domain = email.split('@')[1]?.toLowerCase();
+  const isGmail = domain === 'gmail.com';
+  const isYahoo = domain && (domain === 'yahoo.com' || domain.startsWith('yahoo.'));
+  
+  if (!isGmail && !isYahoo) {
+    throw new ApiError(400, 'Only @gmail.com and @yahoo.com emails are allowed');
+  }
+};
+
 export const register = async (userData: any) => {
+  // 1. Domain Restriction
+  validateEmailDomain(userData.email);
+
+  // 2. Check if already a verified user
   if (await User.findOne({ email: userData.email })) {
-    throw new ApiError(400, 'Email already taken');
+    throw new ApiError(400, 'Email already registered and verified');
   }
 
   const otp = generateOTP();
   const otpExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
-  const user = await User.create({
-    ...userData,
-    otp,
-    otpExpiry,
-    isVerified: false,
-  });
+  // 3. Upsert into PendingUser (allows re-registration)
+  // We hash the password here because we are using findOneAndUpdate which bypasses 'save' hooks
+  const hashedPassword = await bcrypt.hash(userData.password, 10);
+  
+  await PendingUser.findOneAndUpdate(
+    { email: userData.email },
+    { 
+      ...userData, 
+      password: hashedPassword,
+      otp, 
+      otpExpiry,
+      createdAt: new Date() // Reset TTL on re-registration
+    },
+    { upsert: true, new: true }
+  );
 
   try {
-    await emailService.sendVerificationEmail(user.email, otp);
+    await emailService.sendVerificationEmail(userData.email, otp);
   } catch (error) {
-    // If email fails, we still created the user, but they'll need to resend OTP
     console.error('Failed to send verification email:', error);
   }
 
-  const userResponse = user.toObject();
-  delete (userResponse as any).password;
-  delete (userResponse as any).otp;
-  delete (userResponse as any).otpExpiry;
-
-  return { 
-    user: userResponse, 
-    message: 'Verification OTP sent to email' 
-  };
+  return { message: 'Verification OTP sent to email' };
 };
 
 export const verifyOTP = async (email: string, otp: string) => {
-  const user = await User.findOne({ email }).select('+otp +otpExpiry');
+  const pending = await PendingUser.findOne({ email });
   
-  if (!user) {
-    throw new ApiError(404, 'User not found');
+  if (!pending) {
+    throw new ApiError(404, 'Registration session expired or not found. Please register again.');
   }
 
-  if (user.isVerified) {
-    throw new ApiError(400, 'Email already verified');
-  }
-
-  if (user.otp !== otp) {
+  if (pending.otp !== otp) {
     throw new ApiError(400, 'Invalid OTP');
   }
 
-  if (user.otpExpiry && new Date() > user.otpExpiry) {
+  if (new Date() > pending.otpExpiry) {
     throw new ApiError(400, 'OTP expired');
   }
 
-  user.isVerified = true;
-  user.otp = undefined;
-  user.otpExpiry = undefined;
-  await user.save();
+  // 4. Transfer to User collection
+  const user = await User.create({
+    name: pending.name,
+    email: pending.email,
+    password: pending.password, // already hashed
+    targetExam: pending.targetExam,
+  });
+
+  // 5. Delete from PendingUser
+  await PendingUser.deleteOne({ email });
 
   const token = generateToken({ id: user._id.toString(), email: user.email });
   
@@ -85,24 +103,21 @@ export const verifyOTP = async (email: string, otp: string) => {
 };
 
 export const resendOTP = async (email: string) => {
-  const user = await User.findOne({ email });
+  const pending = await PendingUser.findOne({ email });
   
-  if (!user) {
-    throw new ApiError(404, 'User not found');
-  }
-
-  if (user.isVerified) {
-    throw new ApiError(400, 'Email already verified');
+  if (!pending) {
+    throw new ApiError(404, 'Registration session expired. Please register again.');
   }
 
   const otp = generateOTP();
   const otpExpiry = new Date(Date.now() + 15 * 60 * 1000);
 
-  user.otp = otp;
-  user.otpExpiry = otpExpiry;
-  await user.save();
+  pending.otp = otp;
+  pending.otpExpiry = otpExpiry;
+  pending.createdAt = new Date(); // Reset TTL
+  await pending.save();
 
-  await emailService.sendVerificationEmail(user.email, otp);
+  await emailService.sendVerificationEmail(email, otp);
 
   return { message: 'New OTP sent to email' };
 };
@@ -114,9 +129,7 @@ export const login = async (credentials: any) => {
     throw new ApiError(401, 'Invalid email or password');
   }
   
-  if (!user.isVerified) {
-    throw new ApiError(401, 'Please verify your email to login');
-  }
+  // No need to check isVerified - all users in User collection are verified
   
   const token = generateToken({ id: user._id.toString(), email: user.email });
   
