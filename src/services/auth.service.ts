@@ -88,7 +88,7 @@ export const verifyOTP = async (email: string, otp: string) => {
     name: pending.name,
     email: pending.email,
     password: pending.password, // already hashed
-    targetExam: pending.targetExam,
+    targetExams: [pending.targetExam], // Wrap in array for new schema
   });
 
   // 5. Delete from PendingUser

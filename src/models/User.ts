@@ -5,7 +5,13 @@ export interface IUser extends Document {
   name: string;
   email: string;
   password?: string;
-  targetExam: string;
+  role: 'user' | 'admin' | 'reviewer';
+  targetExams: string[];
+  phone: string | null;
+  avatar: string | null;
+  streak: number;
+  totalTestsTaken: number;
+  isActive: boolean;
   isPasswordCorrect(password: string): Promise<boolean>;
 }
 
@@ -28,16 +34,45 @@ const userSchema = new Schema<IUser>(
       required: [true, 'Password is required'],
       select: false,
     },
-    targetExam: {
+    role: {
       type: String,
-      required: [true, 'Target exam is required'],
+      enum: ['user', 'admin', 'reviewer'],
+      default: 'user',
+    },
+    targetExams: {
+      type: [String],
+      default: [],
+    },
+    phone: {
+      type: String,
+      default: null,
       trim: true,
+    },
+    avatar: {
+      type: String,
+      default: null,
+    },
+    streak: {
+      type: Number,
+      default: 0,
+    },
+    totalTestsTaken: {
+      type: Number,
+      default: 0,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
     },
   },
   {
     timestamps: true,
   }
 );
+
+// Indexes
+userSchema.index({ role: 1 });
+userSchema.index({ isActive: 1 });
 
 userSchema.methods.isPasswordCorrect = async function (password: string): Promise<boolean> {
   if (!this.password) return false;
